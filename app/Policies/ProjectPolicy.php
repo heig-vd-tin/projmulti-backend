@@ -9,9 +9,12 @@ use Illuminate\Auth\Access\Response;
 
 class ProjectPolicy
 {
-    /** L'admin peut tout faire, quelle que soit la phase. */
-    public function before(User $user): ?bool
+    /** L'admin peut tout faire, quelle que soit la phase, sauf supprimer (mêmes règles d'année et de phase). */
+    public function before(User $user, string $ability): ?bool
     {
+        if ($ability === 'delete') {
+            return null;
+        }
         return $user->isAdmin() ? true : null;
     }
 
@@ -46,6 +49,24 @@ class ProjectPolicy
         }
         if (Setting::phase() !== Setting::PHASE_PROJECTS) {
             return Response::deny('La saisie des projets est fermée.');
+        }
+        return Response::allow();
+    }
+
+    /**
+     * Supprimer un projet : seulement du cours en cours et pendant la saisie des projets,
+     * pour son responsable ou l'admin. Les archives ne se suppriment jamais.
+     */
+    public function delete(User $user, Project $project): Response
+    {
+        if (!$user->isAdmin() && $user->id !== $project->owner_id) {
+            return Response::deny("Vous n'êtes pas le responsable de ce projet.");
+        }
+        if (!$project->isCurrentYear()) {
+            return Response::deny("Ce projet appartient à une année précédente : les archives ne peuvent pas être supprimées.");
+        }
+        if (Setting::phase() !== Setting::PHASE_PROJECTS) {
+            return Response::deny('La saisie des projets est fermée : le projet ne peut plus être supprimé.');
         }
         return Response::allow();
     }

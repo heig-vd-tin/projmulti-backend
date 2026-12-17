@@ -5,12 +5,14 @@ namespace App\Http\Controllers;
 use App\Models\Assignment;
 use App\Models\Preference;
 use App\Models\Project;
+use App\Models\ProjectMatch;
 use App\Models\Setting;
 use App\Models\User;
 use App\Services\AssignmentLocks;
 use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
@@ -179,6 +181,45 @@ class ProjectController extends Controller
         $this->authorize('editProject', $project);
         $this->applyProposed($project, (bool) $data['proposed']);
         return $project->fresh()->load('assigned_users');
+    }
+
+    /**
+     * Suppression définitive (règles dans ProjectPolicy::delete). Refusée si des étudiants
+     * ont déjà choisi le projet ou y sont affectés : on n'efface pas leurs choix en silence.
+     */
+    public function deleteProject(Request $request, $id)
+    {
+        $project = Project::findOrFail($id);
+        $this->authorize('delete', $project);
+
+        $chosen = $project->preferences()->count();
+        $assigned = Assignment::where('project_id', $project->id)->count();
+        if ($assigned) {
+            $who = $assigned > 1 ? "$assigned étudiants sont affectés" : '1 étudiant est affecté';
+            return response()->json([
+                'message' => "$who à ce projet : il ne peut pas être supprimé tant que la répartition le contient.",
+            ], 409);
+        }
+        if ($chosen) {
+            $who = $chosen > 1 ? "$chosen étudiants ont" : '1 étudiant a';
+            return response()->json([
+                'message' => "$who déjà choisi ce projet : il ne peut pas être supprimé. Passez-le en brouillon pour le retirer.",
+            ], 409);
+        }
+
+        DB::transaction(function () use ($project) {
+            // Tables liées sans suppression en cascade.
+            ProjectMatch::where('project_id', $project->id)->delete();
+            DB::table('orientation_project')->where('project_id', $project->id)->delete();
+            $project->domains()->detach();
+            $project->tags()->detach();
+            $project->delete();
+        });
+
+        Log::info('Projet supprimé', [
+            'id' => $project->id, 'titre' => $project->title, 'annee' => $project->year, 'par' => $request->user()->email,
+        ]);
+        return response()->json(['id' => $project->id]);
     }
 
     /** Reprend un projet d'une année précédente dans l'année en cours. */
